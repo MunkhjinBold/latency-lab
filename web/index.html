@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Latency Lab: TCP vs UDP</title>
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* Latency Lab dashboard. Served by client.py at http://localhost:8080.
+   Live data comes from /api/events (polled ~10x per second).
+   Works offline too: fonts fall back to system fonts. */
+:root{
+  color-scheme:light dark;
+  --bg:light-dark(#ffffff,#0d1117);
+  --panel:light-dark(#f5f7f9,#161b22);
+  --ink:light-dark(#14171a,#e6edf3);
+  --mute:light-dark(#5b6670,#8b98a5);
+  --line:light-dark(#dde3e8,#2a323c);
+  --udp:light-dark(#1f6feb,#58a6ff);
+  --tcp:light-dark(#e8590c,#ff9a4d);
+  --good:light-dark(#1a7f37,#3fb950);
+  --warn:light-dark(#b58100,#d29922);
+  --bad:light-dark(#cf222e,#ff6b6b);
+  --track:light-dark(#c9d1d9,#3b444f);
+  --box:light-dark(#eef2f6,#1c232c);
+}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Schibsted Grotesk",system-ui,-apple-system,"Segoe UI",sans-serif}
+.wrap{max-width:1240px;margin:0 auto;padding:0 max(4vw,16px)}
+header{border-bottom:1px solid var(--line);padding:18px 0}
+header .wrap{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center;justify-content:space-between}
+h1{font-size:clamp(26px,3.4vw,36px);line-height:1.05;margin:0;font-weight:800}
+h1 span{color:var(--udp)} h1 b{color:var(--tcp)}
+.sub{color:var(--mute);font-size:15px;margin-top:4px}
+.pill{display:inline-flex;align-items:center;gap:8px;font-size:14px;padding:6px 12px;border-radius:99px;background:var(--panel);border:1px solid var(--line);white-space:nowrap}
+.pill i{width:9px;height:9px;border-radius:50%;background:var(--mute)}
+.pill.on i{background:var(--good);box-shadow:0 0 0 3px color-mix(in srgb,var(--good) 25%,transparent)}
+.pill.off i{background:var(--bad)}
+section{padding:22px 0}
+h2{font-size:20px;margin:0 0 4px;font-weight:800}
+.hint{color:var(--mute);font-size:14px;margin:0 0 14px}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+.card h3{margin:0 0 6px;font-size:15px;display:flex;justify-content:space-between;align-items:baseline}
+.card h3 .p{font-weight:800;font-size:18px}
+.udp .p{color:var(--udp)} .tcp .p{color:var(--tcp)}
+.big{font:600 clamp(30px,4vw,42px)/1.1 "JetBrains Mono",ui-monospace,monospace}
+.big small{font-size:16px;color:var(--mute);font-weight:400}
+.kv{display:grid;grid-template-columns:1fr auto;gap:2px 12px;margin-top:10px;font-size:14px}
+.kv dt{color:var(--mute)} .kv dd{margin:0;font-family:"JetBrains Mono",monospace;text-align:right;white-space:nowrap}
+.verdict ul{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:8px}
+.verdict li{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;align-items:center}
+.verdict .mark{grid-row:span 2;width:30px;height:30px;border-radius:8px;display:grid;place-items:center;font-weight:800;color:#fff;background:var(--mute)}
+.verdict .ok .mark{background:var(--good)} .verdict .no .mark{background:var(--bad)}
+.verdict .need{font-size:12.5px;color:var(--mute)}
+.fig{position:relative;border:1px solid var(--line);border-radius:12px;background:var(--bg);overflow:hidden}
+.fig canvas{display:block;width:100%;height:100%}
+#raceFig{height:400px}
+.charts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.charts .wide{grid-column:1/-1}
+.chart h3{margin:0 0 6px;font-size:15px}
+.chart .fig{height:220px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--mute);margin-top:8px}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.controls{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:16px}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+button{font:600 15px "Schibsted Grotesk",system-ui,sans-serif;min-height:44px;padding:8px 16px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+button:hover{border-color:var(--mute)}
+button.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+button.active{border-color:var(--udp);box-shadow:inset 0 -3px 0 var(--udp)}
+button:focus-visible,input:focus-visible{outline:3px solid var(--udp);outline-offset:2px}
+button[disabled]{opacity:.5;cursor:default}
+.inputs{display:flex;flex-wrap:wrap;gap:10px;align-items:end}
+label{font-size:13px;color:var(--mute);display:grid;gap:4px}
+input{font:16px "JetBrains Mono",monospace;width:96px;min-height:44px;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+.result{margin-top:10px;font-size:15px;min-height:1.5em}
+.result b{font:600 22px "JetBrains Mono",monospace}
+.err{color:var(--bad)}
+.banner{display:none;margin:16px 0 0;padding:12px 16px;border-radius:10px;background:color-mix(in srgb,var(--bad) 14%,var(--bg));border:1px solid var(--bad);font-size:15px}
+.banner.show{display:block}
+.how{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;font-size:15px}
+.how p{margin:4px 0 0;color:var(--mute)}
+footer{color:var(--mute);font-size:13px;padding:10px 0 30px}
+@media(max-width:900px){.grid3,.how{grid-template-columns:1fr}.controls{grid-template-columns:1fr}}
+@media(max-width:640px){.charts{grid-template-columns:1fr}#raceFig{height:340px}}
+</style>
+</head>
+<body>
+
+<header><div class="wrap">
+  <div>
+    <h1>Latency Lab: <span>UDP</span> vs <b>TCP</b></h1>
+    <div class="sub">Live probes to server <strong id="target">…</strong>, 20 per second per protocol</div>
+  </div>
+  <div class="pill" id="status"><i></i><span>connecting…</span></div>
+</div></header>
+
+<main class="wrap">
+  <div class="banner" id="banner"></div>
+
+  <section>
+    <div class="grid3">
+      <div class="card udp">
+        <h3><span class="p">UDP</span><span class="hint" style="margin:0">avg round trip, last <span class="win">5</span>s</span></h3>
+        <div class="big" id="u-avg">–</div>
+        <dl class="kv">
+          <dt>Jitter</dt><dd id="u-jit">–</dd>
+          <dt>Packet loss</dt><dd id="u-loss">–</dd>
+          <dt>Connection setup</dt><dd>none</dd>
+          <dt>Sent / returned</dt><dd id="u-sr">–</dd>
+          <dt>Lost forever</dt><dd id="u-lost">–</dd>
+          <dt>Arrived out of order</dt><dd id="u-ooo">–</dd>
+        </dl>
+      </div>
+      <div class="card tcp">
+        <h3><span class="p">TCP</span><span class="hint" style="margin:0">avg round trip, last <span class="win">5</span>s</span></h3>
+        <div class="big" id="t-avg">–</div>
+        <dl class="kv">
+          <dt>Jitter</dt><dd id="t-jit">–</dd>
+          <dt>Packet loss</dt><dd id="t-loss">–</dd>
+          <dt>Connection setup (handshake)</dt><dd id="t-hs">–</dd>
+          <dt>Sent / returned</dt><dd id="t-sr">–</dd>
+          <dt>Lost forever</dt><dd id="t-lost">–</dd>
+          <dt>Arrived out of order</dt><dd id="t-ooo">–</dd>
+        </dl>
+      </div>
+      <div class="card verdict">
+        <h3>Is this network good enough for…</h3>
+        <ul id="verdict"><li class="need">waiting for data…</li></ul>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Packet race</h2>
+    <p class="hint">Every dot is a real probe, shown in slow motion. UDP: a lost packet vanishes and the rest keep flowing. TCP: nothing is lost, but a resent packet holds up everything behind it.</p>
+    <div class="fig" id="raceFig"><canvas id="race"></canvas></div>
+    <div class="legend">
+      <span><i style="background:var(--track)"></i>on its way</span>
+      <span><i style="background:var(--good)"></i>back, RTT &lt; 50 ms</span>
+      <span><i style="background:var(--warn)"></i>50–150 ms</span>
+      <span><i style="background:var(--bad)"></i>≥ 150 ms, or lost (✕)</span>
+    </div>
+  </section>
+
+  <section>
+    <h2>Live charts</h2>
+    <p class="hint">Last 30 seconds.</p>
+    <div class="charts">
+      <div class="chart wide"><h3>Round-trip time of every probe (ms)</h3><div class="fig"><canvas id="cRtt"></canvas></div>
+        <div class="legend"><span><i style="background:var(--udp)"></i>UDP</span><span><i style="background:var(--tcp)"></i>TCP</span><span><i style="background:var(--bad)"></i>✕ UDP packet lost</span></div></div>
+      <div class="chart"><h3>Packet loss, rolling <span class="win">5</span>s (%)</h3><div class="fig"><canvas id="cLoss"></canvas></div></div>
+      <div class="chart"><h3>Jitter, rolling <span class="win">5</span>s (ms)</h3><div class="fig"><canvas id="cJit"></canvas></div></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="controls">
+      <div class="card">
+        <h2>Simulate a network</h2>
+        <p class="hint">Tells the server (over a TCP control connection) to drop or delay packets.</p>
+        <div class="btns" id="presets">
+          <button type="button" data-p='{"loss":0,"delay":0,"jitter":0}'>Perfect</button>
+          <button type="button" data-p='{"loss":4,"delay":20,"jitter":15}'>Light loss 4%</button>
+          <button type="button" data-p='{"loss":10,"delay":20,"jitter":20}'>Heavy loss 10%</button>
+          <button type="button" data-p='{"loss":1,"delay":80,"jitter":60}'>Laggy Wi-Fi</button>
+        </div>
+        <form class="inputs" id="simForm">
+          <label>Loss %<input id="sLoss" type="number" min="0" max="100" step="0.5" value="0"></label>
+          <label>Delay ms<input id="sDelay" type="number" min="0" max="5000" step="5" value="0"></label>
+          <label>Jitter ms<input id="sJit" type="number" min="0" max="5000" step="5" value="0"></label>
+          <button type="submit">Apply</button>
+        </form>
+        <div class="result" id="simResult"></div>
+      </div>
+      <div class="card">
+        <h2>TCP throughput test</h2>
+        <p class="hint">Pushes a block of data over TCP; the server confirms every byte arrived.</p>
+        <form class="inputs" id="tpForm">
+          <label>Size MB<input id="tpMb" type="number" min="1" max="500" step="1" value="20"></label>
+          <button type="submit" class="primary" id="tpBtn">Run test</button>
+        </form>
+        <div class="result" id="tpResult"></div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>How it works</h2>
+    <div class="how">
+      <div><strong>Probes</strong><p>Each probe is 12 bytes: a sequence number and the send time. The server bounces it straight back, so round-trip time = now − send time, using one clock.</p></div>
+      <div><strong>UDP</strong><p>No connection, no acknowledgements. A dropped packet is simply gone (counted as loss), and packets can overtake each other (out of order).</p></div>
+      <div><strong>TCP</strong><p>Handshake first, then a reliable ordered stream. A lost segment is resent, so there's no loss, but everything behind it waits: head-of-line blocking.</p></div>
+    </div>
+  </section>
+  <footer>Latency Lab · close with Ctrl+C in the client terminal (saves results to CSV)</footer>
+</main>
+
+<script>
+{
+// ------------------------------------------------------------------ state
+const TRIP = 2.6, STALL_MS = 50, STALL_SCALE = 2.0, CATCH_UP = 5.0, GAP = 0.006, SPAN = 30;
+const $ = id => document.getElementById(id);
+// Canvas can't read CSS light-dark() values, so resolve each colour through a
+// hidden element (the browser turns it into plain rgb) and cache it.
+const probe = document.createElement("span"); probe.style.display = "none"; document.body.appendChild(probe);
+let colorCache = {};
+const css = n => colorCache[n] ??= (probe.style.color = `var(${n})`, getComputedStyle(probe).color);
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => colorCache = {});
+let cursor = {u: 0, t: 0}, offset = null, lastData = null;
+const rec = {udp: [], tcp: []};          // {t, rtt|null} for charts
+const hist = [];                         // {t, ul, tl, uj, tj}
+const nowRel = () => performance.now() / 1000 + (offset ?? 0);
+
+class Lane {
+  constructor(ordered) {
+    this.ordered = ordered; this.sentLog = new Map(); this.outcome = new Map();
+    this.dots = []; this.puffs = []; this.nextSeq = null;
+    this.prevArrival = null; this.base = null; this.nBack = 0; this.nLost = 0; this.nStalls = 0;
+  }
+  spawn(now) {
+    if (this.nextSeq === null) return;
+    while (this.sentLog.has(this.nextSeq)) {
+      const sent = this.sentLog.get(this.nextSeq), age = now - sent;
+      if (age < TRIP * 0.4) this.dots.push({seq: this.nextSeq, sent, pos: Math.max(0, age / TRIP), state: "out", until: 0, extra: 0, rtt: null});
+      this.nextSeq++;
+    }
+  }
+  resolve(d, res, now) {
+    if (res === null) { d.state = "lost"; this.nLost++; this.puffs.push({t: now}); return; }
+    d.rtt = res;
+    if (this.ordered) {
+      if (this.base === null || res < this.base) this.base = res;
+      const arrival = d.sent + res / 1000;
+      let expected = d.sent + this.base / 1000;
+      if (this.prevArrival !== null) expected = Math.max(expected, this.prevArrival);
+      this.prevArrival = arrival;
+      d.extra = (arrival - expected) * 1000;
+      if (d.extra > STALL_MS) {
+        d.state = "stall"; this.nStalls++;
+        d.until = now + Math.min(1.5, Math.max(0.4, d.extra / 1000 * STALL_SCALE));
+        return;
+      }
+    }
+    d.state = "back";
+  }
+  step(now, dt) {
+    let prev = null;
+    for (const d of this.dots) {
+      if (d.state === "out" || d.state === "back") {
+        const natural = (now - d.sent) / TRIP;
+        d.pos += (d.pos < natural - 0.03 ? CATCH_UP : 1) * dt / TRIP;
+        if (this.ordered && prev !== null) d.pos = Math.min(d.pos, prev - GAP);
+      }
+      if (d.state === "out" && d.pos >= 0.5) {
+        d.pos = 0.5;
+        if (!this.outcome.has(d.seq)) d.state = "wait"; else this.resolve(d, this.outcome.get(d.seq), now);
+      } else if (d.state === "wait") {
+        if (this.outcome.has(d.seq)) this.resolve(d, this.outcome.get(d.seq), now);
+      } else if (d.state === "stall" && now >= d.until) d.state = "back";
+      if (d.state === "back" && d.pos >= 1) { d.state = "done"; this.nBack++; }
+      if (d.state !== "done" && d.state !== "lost") prev = d.pos;
+    }
+    this.dots = this.dots.filter(d => d.state !== "done" && d.state !== "lost");
+    this.puffs = this.puffs.filter(p => now - p.t < 1);
+    for (const [seq] of this.sentLog) { if (seq < (this.nextSeq ?? 0) - 400) { this.sentLog.delete(seq); this.outcome.delete(seq); } else break; }
+  }
+  queued(now) {
+    if (!this.dots.some(d => d.state === "stall")) return 0;
+    return this.dots.filter(d => d.state === "out" && d.pos < (now - d.sent) / TRIP - 0.03).length;
+  }
+}
+const lanes = {udp: new Lane(false), tcp: new Lane(true)};
+
+// ------------------------------------------------------------------ data
+function ingest(key, block) {
+  const lane = lanes[key], sendT = lane.sentLog;
+  for (const [kind, seq, v] of block.events) {
+    if (kind === "s") {
+      sendT.set(seq, v);
+      if (lane.nextSeq === null) lane.nextSeq = seq;
+    } else {
+      lane.outcome.set(seq, v);
+      const t = sendT.get(seq);
+      if (t !== undefined) rec[key].push({t, rtt: v});
+    }
+  }
+  const cut = nowRel() - SPAN - 2;
+  while (rec[key].length && rec[key][0].t < cut) rec[key].shift();
+}
+
+const f1 = (v, u) => v === null || v === undefined ? "–" : v.toFixed(1) + u;
+function render(d) {
+  $("target").textContent = d.target;
+  for (const w of document.querySelectorAll(".win")) w.textContent = d.window_s;
+  for (const [k, p] of [["udp", "u"], ["tcp", "t"]]) {
+    const s = d[k], w = s.window;
+    $(p + "-avg").innerHTML = w.avg === null ? "–" : `${w.avg.toFixed(1)}<small> ms</small>`;
+    $(p + "-jit").textContent = f1(w.jitter, " ms");
+    $(p + "-loss").textContent = f1(w.loss, " %");
+    $(p + "-sr").textContent = `${s.sent} / ${s.received}`;
+    $(p + "-lost").textContent = s.lost;
+    $(p + "-ooo").textContent = s.out_of_order;
+  }
+  $("t-hs").textContent = d.tcp.handshake_ms === null ? "–" : d.tcp.handshake_ms.toFixed(2) + " ms";
+  const v = $("verdict");
+  v.textContent = "";
+  if (!d.verdict) { const li = document.createElement("li"); li.className = "need"; li.textContent = "waiting for data…"; v.appendChild(li); }
+  else for (const c of d.verdict) {
+    const li = document.createElement("li"); li.className = c.ok ? "ok" : "no";
+    const m = document.createElement("span"); m.className = "mark"; m.textContent = c.ok ? "✓" : "✕";
+    const n = document.createElement("strong"); n.textContent = c.name;
+    const r = document.createElement("span"); r.className = "need"; r.textContent = "needs " + c.need;
+    li.append(m, n, r); v.appendChild(li);
+  }
+  const errs = [d.udp.error, d.tcp.error].filter(Boolean);
+  $("banner").textContent = errs.length ? "Problem talking to the server: " + errs.join(" · ") + ". Is server.py running?" : "";
+  $("banner").classList.toggle("show", errs.length > 0);
+  hist.push({t: d.now, ul: d.udp.window.loss ?? 0, tl: d.tcp.window.loss ?? 0, uj: d.udp.window.jitter ?? 0, tj: d.tcp.window.jitter ?? 0});
+  while (hist.length && hist[0].t < d.now - SPAN - 2) hist.shift();
+}
+
+function setStatus(ok, text) {
+  const s = $("status"); s.className = "pill " + (ok ? "on" : "off");
+  s.querySelector("span").textContent = text;
+}
+
+async function poll() {
+  for (;;) {
+    try {
+      const r = await fetch(`/api/events?u=${cursor.u}&t=${cursor.t}`, {cache: "no-store"});
+      const d = await r.json();
+      const cand = d.now - performance.now() / 1000;
+      if (offset === null || cand > offset) offset = cand;
+      ingest("udp", d.udp); ingest("tcp", d.tcp);
+      cursor.u = d.udp.next; cursor.t = d.tcp.next;
+      lastData = d; render(d);
+      setStatus(!(d.udp.error || d.tcp.error), d.udp.error || d.tcp.error ? "server not reachable" : "live");
+    } catch (e) {
+      setStatus(false, "client.py stopped");
+    }
+    await new Promise(r => setTimeout(r, 100));
+  }
+}
+
+// ------------------------------------------------------------------ canvas helpers
+function fit(canvas) {
+  const r = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  const w = Math.max(1, Math.round(r.width * dpr)), h = Math.max(1, Math.round(r.height * dpr));
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  const ctx = canvas.getContext("2d"); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return [ctx, r.width, r.height];
+}
+const rttColor = ms => ms < 50 ? css("--good") : ms < 150 ? css("--warn") : css("--bad");
+
+// ------------------------------------------------------------------ packet race
+function drawRace(now) {
+  const [ctx, W, H] = fit($("race"));
+  ctx.clearRect(0, 0, W, H);
+  const narrow = W < 560, boxW = narrow ? 64 : 96, boxH = 84;
+  const xC = 14 + boxW / 2, xS = W - 14 - boxW / 2, x0 = xC + boxW / 2 + 8, x1 = xS - boxW / 2 - 8;
+  const conf = [["udp", H * 0.28, css("--udp"), "UDP"], ["tcp", H * 0.74, css("--tcp"), "TCP"]];
+  ctx.font = `600 13px "Schibsted Grotesk", system-ui, sans-serif`;
+  for (const [key, y, color, name] of conf) {
+    const lane = lanes[key];
+    ctx.fillStyle = color; ctx.font = `800 18px "Schibsted Grotesk", system-ui, sans-serif`;
+    ctx.textAlign = "left"; ctx.fillText(name, 14, y - boxH / 2 - 14);
+    ctx.fillStyle = css("--mute"); ctx.font = `13px "JetBrains Mono", monospace`; ctx.textAlign = "right";
+    const cnt = key === "udp" ? `returned ${lane.nBack}  lost ${lane.nLost}` : `returned ${lane.nBack}  lost 0  resends ${lane.nStalls}`;
+    ctx.fillText(cnt, W - 14, y - boxH / 2 - 14);
+    for (const [x, label] of [[xC, "CLIENT"], [xS, "SERVER"]]) {
+      ctx.fillStyle = css("--box"); ctx.strokeStyle = css("--line"); ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.roundRect(x - boxW / 2, y - boxH / 2, boxW, boxH, 10); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = css("--mute"); ctx.font = `700 12px "Schibsted Grotesk", system-ui, sans-serif`; ctx.textAlign = "center";
+      ctx.fillText(label, x, y + 4);
+    }
+    ctx.strokeStyle = css("--track"); ctx.lineWidth = 1.5;
+    for (const [yy, dir] of [[y - 18, 1], [y + 18, -1]]) {
+      ctx.beginPath(); ctx.moveTo(x0, yy); ctx.lineTo(x1, yy); ctx.stroke();
+      const ax = dir > 0 ? x1 : x0;
+      ctx.beginPath(); ctx.moveTo(ax, yy); ctx.lineTo(ax - 7 * dir, yy - 4); ctx.lineTo(ax - 7 * dir, yy + 4); ctx.closePath();
+      ctx.fillStyle = css("--track"); ctx.fill();
+    }
+    const blink = Math.floor(now * 5) % 2 === 0;
+    let labelled = false;
+    for (const d of lane.dots) {
+      const out = d.pos <= 0.5, f = out ? d.pos / 0.5 : (d.pos - 0.5) / 0.5;
+      const x = out ? x0 + (x1 - x0) * f : x1 - (x1 - x0) * f, yy = out ? y - 18 : y + 18;
+      let r = 5, c = css("--track");
+      if (d.state === "stall") { r = 8; c = blink ? css("--bad") : css("--tcp"); }
+      else if (d.state === "wait") c = blink ? css("--track") : css("--mute");
+      else if (d.state === "back") c = rttColor(d.rtt);
+      ctx.beginPath(); ctx.arc(x, yy, r, 0, Math.PI * 2); ctx.fillStyle = c; ctx.fill();
+      if (d.state === "stall" && !labelled) {
+        labelled = true;
+        ctx.fillStyle = css("--bad"); ctx.font = `700 13px "Schibsted Grotesk", system-ui, sans-serif`; ctx.textAlign = "right";
+        ctx.fillText(`lost → resending (+${Math.round(d.extra)} ms)`, x1, y - 32);
+      }
+    }
+    for (const p of lane.puffs) {
+      const a = Math.max(0, 1 - (now - p.t)), x = x1 - 4, yy = y - 18, s = 7;
+      ctx.strokeStyle = css("--bad"); ctx.globalAlpha = a; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(x - s, yy - s); ctx.lineTo(x + s, yy + s); ctx.moveTo(x + s, yy - s); ctx.lineTo(x - s, yy + s); ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+    const q = lane.queued(now);
+    if (q) {
+      ctx.fillStyle = css("--bad"); ctx.font = `600 13px "Schibsted Grotesk", system-ui, sans-serif`; ctx.textAlign = "right";
+      ctx.fillText(`${q} packet${q > 1 ? "s" : ""} stuck in line behind it`, x1, y + 46);
+    }
+  }
+}
+
+// ------------------------------------------------------------------ charts
+function drawChart(canvas, series, opts) {
+  const [ctx, W, H] = fit(canvas);
+  ctx.clearRect(0, 0, W, H);
+  const L = 44, R = 10, T = 10, B = 24, now = opts.now;
+  const xmin = now - SPAN, ymax = opts.ymax;
+  const X = t => L + (t - xmin) / SPAN * (W - L - R), Y = v => H - B - v / ymax * (H - T - B);
+  ctx.font = `11px "JetBrains Mono", monospace`; ctx.fillStyle = css("--mute"); ctx.strokeStyle = css("--line"); ctx.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) {
+    const v = ymax * i / 4, y = Y(v);
+    ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(W - R, y); ctx.stroke();
+    ctx.textAlign = "right"; ctx.fillText(v >= 100 ? Math.round(v) : +v.toFixed(1), L - 6, y + 4);
+  }
+  ctx.textAlign = "center";
+  const step = W < 420 ? 10 : 5;
+  for (let s = 0; s <= SPAN; s += step) ctx.fillText(s === 0 ? "now" : `-${s}s`, X(now - s), H - 6);
+  ctx.save(); ctx.beginPath(); ctx.rect(L, 0, W - L - R, H); ctx.clip();
+  for (const s of series) {
+    ctx.strokeStyle = s.color; ctx.fillStyle = s.color; ctx.lineWidth = 1.6;
+    ctx.beginPath(); let started = false;
+    for (const [t, v] of s.pts) { const x = X(t), y = Y(Math.min(v, ymax)); started ? ctx.lineTo(x, y) : ctx.moveTo(x, y); started = true; }
+    ctx.stroke();
+    if (s.dots) for (const [t, v] of s.pts) { ctx.beginPath(); ctx.arc(X(t), Y(Math.min(v, ymax)), 1.8, 0, Math.PI * 2); ctx.fill(); }
+  }
+  if (opts.marks) {
+    ctx.strokeStyle = css("--bad"); ctx.lineWidth = 2;
+    for (const t of opts.marks) { const x = X(t), y = H - B - 6; ctx.beginPath(); ctx.moveTo(x - 4, y - 4); ctx.lineTo(x + 4, y + 4); ctx.moveTo(x + 4, y - 4); ctx.lineTo(x - 4, y + 4); ctx.stroke(); }
+  }
+  ctx.restore();
+}
+const niceMax = v => { const m = Math.max(v, 1) * 1.15, p = 10 ** Math.floor(Math.log10(m)), n = m / p; return (n <= 2 ? 2 : n <= 5 ? 5 : 10) * p; };
+
+function drawCharts() {
+  if (!lastData) return;
+  const now = nowRel() - 0.3;
+  const pts = k => rec[k].filter(r => r.rtt !== null && r.t > now - SPAN).map(r => [r.t, r.rtt]);
+  const pu = pts("udp"), pt = pts("tcp");
+  const marks = rec.udp.filter(r => r.rtt === null && r.t > now - SPAN).map(r => r.t);
+  drawChart($("cRtt"), [{pts: pu, color: css("--udp"), dots: true}, {pts: pt, color: css("--tcp"), dots: true}],
+            {now, ymax: niceMax(Math.max(0, ...pu.map(p => p[1]), ...pt.map(p => p[1]))), marks});
+  const h = hist.filter(p => p.t > now - SPAN);
+  drawChart($("cLoss"), [{pts: h.map(p => [p.t, p.ul]), color: css("--udp")}, {pts: h.map(p => [p.t, p.tl]), color: css("--tcp")}],
+            {now, ymax: niceMax(Math.max(4, ...h.map(p => Math.max(p.ul, p.tl))))});
+  drawChart($("cJit"), [{pts: h.map(p => [p.t, p.uj]), color: css("--udp")}, {pts: h.map(p => [p.t, p.tj]), color: css("--tcp")}],
+            {now, ymax: niceMax(Math.max(1, ...h.map(p => Math.max(p.uj, p.tj))))});
+}
+
+// ------------------------------------------------------------------ animation loop
+let last = performance.now(), lastCharts = 0;
+function frame(ts) {
+  const dt = Math.min(0.2, (ts - last) / 1000); last = ts;
+  if (offset !== null) {
+    const now = nowRel();
+    for (const lane of Object.values(lanes)) { lane.spawn(now); lane.step(now, dt); }
+    drawRace(now);
+    if (ts - lastCharts > 150) { lastCharts = ts; drawCharts(); }
+  }
+  requestAnimationFrame(frame);
+}
+
+// ------------------------------------------------------------------ controls
+async function post(path, body) {
+  const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  const d = await r.json();
+  if (!r.ok || d.error) throw new Error(d.error || "request failed");
+  return d;
+}
+function showSim(s) {
+  $("sLoss").value = s.loss; $("sDelay").value = s.delay; $("sJit").value = s.jitter;
+  $("simResult").textContent = `Server now: loss ${s.loss}%, delay ${s.delay} ms, jitter 0–${s.jitter} ms`;
+  $("simResult").classList.remove("err");
+  for (const b of $("presets").children) {
+    const p = JSON.parse(b.dataset.p);
+    b.classList.toggle("active", p.loss === s.loss && p.delay === s.delay && p.jitter === s.jitter);
+  }
+}
+async function setSim(req) {
+  try { showSim(await post("/api/sim", req)); }
+  catch (e) { $("simResult").textContent = "Couldn't reach the server: " + e.message; $("simResult").classList.add("err"); }
+}
+for (const b of $("presets").children) b.addEventListener("click", () => setSim(JSON.parse(b.dataset.p)));
+$("simForm").addEventListener("submit", e => {
+  e.preventDefault();
+  setSim({loss: +$("sLoss").value || 0, delay: +$("sDelay").value || 0, jitter: +$("sJit").value || 0});
+});
+$("tpForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  const btn = $("tpBtn"), out = $("tpResult");
+  btn.disabled = true; out.classList.remove("err"); out.textContent = "Sending…";
+  try {
+    const d = await post("/api/throughput", {mb: +$("tpMb").value || 20});
+    out.innerHTML = `<b></b> Mbit/s<br><span class="need"></span>`;
+    out.querySelector("b").textContent = d.mbps.toLocaleString();
+    out.querySelector(".need").textContent = `${d.megabytes} MB confirmed by server in ${d.seconds} s · handshake ${d.handshake_ms} ms`;
+  } catch (err) { out.textContent = "Test failed: " + err.message; out.classList.add("err"); }
+  finally { btn.disabled = false; }
+});
+
+setSim({});
+poll();
+requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
